@@ -24,6 +24,15 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "bench",
+      "inherits": "release",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF",
+        "ASYNC_EXECUTOR_SANITIZER": null,
+        "ASYNC_EXECUTOR_BUILD_BENCHMARKS": "ON"
+      }
+    },
+    {
       "name": "asan",
       "inherits": "debug",
       "cacheVariables": { "ASYNC_EXECUTOR_SANITIZER": "address" }
@@ -40,6 +49,7 @@
     }
   ],
   "buildPresets": [
+    { "name": "bench", "configurePreset": "bench" },
     { "name": "debug", "configurePreset": "debug" },
     { "name": "release", "configurePreset": "release" },
     { "name": "asan", "configurePreset": "asan" },
