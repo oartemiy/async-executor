@@ -1,5 +1,7 @@
 # async-executor
 
+[![CI](https://github.com/oartemiy/async-executor/actions/workflows/ci.yml/badge.svg)](https://github.com/oartemiy/async-executor/actions/workflows/ci.yml)
+
 Пул потоков для **C++20** с зависимостями между задачами, таймерами и кооперативной отменой. Пока задача ждёт выполнения зависимостей, рабочие потоки свободны для других вычислений.
 
 [Быстрый старт](#быстрый-старт) · [Подключение](#подключение) · [Планирование](#планирование) · [Отмена](#отмена) · [Тесты](#тесты)
@@ -118,26 +120,33 @@ try {
 
 ## Тесты
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
-```
-
-<details>
-<summary>Проверка с AddressSanitizer и ThreadSanitizer</summary>
-
-Каждый санитайзер использует отдельную директорию сборки. CMake включает проверки для библиотеки и тестов.
+Для Linux и macOS в [CMakePresets.json](CMakePresets.json) определены пять конфигураций. Нужны Make и установленный GoogleTest. Для каждой конфигурации используйте одно имя на всех трёх шагах.
 
 ```sh
-for mode in address thread; do
-    cmake -S . -B "build-$mode" -DCMAKE_BUILD_TYPE=Debug -DASYNC_EXECUTOR_SANITIZER="$mode"
-    cmake --build "build-$mode" --parallel
-    ctest --test-dir "build-$mode" --output-on-failure
-done
+cmake --preset debug
+cmake --build --preset debug --parallel
+ctest --preset debug
 ```
 
-</details>
+| Пресет | Что проверяет |
+|---|---|
+| `debug` | Отладочная сборка с проверками `assert` |
+| `release` | Сборка с оптимизациями |
+| `asan` | Ошибки доступа к памяти |
+| `tsan` | Гонки данных |
+| `ubsan` | Неопределённое поведение с остановкой при первой диагностике |
+
+Каждая сборка хранится в отдельной директории `build-<имя>`. Санитайзеры применяются к библиотеке и тестам. Для повторной проверки отмены под ThreadSanitizer выполните
+
+```sh
+cmake --preset tsan
+cmake --build --preset tsan --parallel
+ctest --preset tsan -R Cancellation --repeat until-fail:20
+```
+
+[GitHub Actions](.github/workflows/ci.yml) запускает CTest при push, создании и обновлении pull request, а также вручную. В Linux выполняются Debug и Release с GCC и Clang, ASan и UBSan с Clang. В macOS выполняется TSan с Apple Clang.
+
+CTest пропускает сценарии с префиксом `DISABLED_`. Для запуска всех тестов после сборки Debug используйте `./build-debug/executor_tests --gtest_also_run_disabled_tests`.
 
 Примеры в тестах: [передача аргументов](tests/invoke_test.cpp) · [отмена](tests/cancellation_test.cpp) · [время жизни](tests/lifetime_test.cpp) · [`Future<void>`](tests/void_future_test.cpp).
 

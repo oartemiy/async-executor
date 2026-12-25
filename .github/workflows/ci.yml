@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / ${{ matrix.cxx }} / ${{ matrix.preset }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        cxx: [g++, clang++]
+        preset: [debug, release]
+        include:
+          - { os: ubuntu-24.04, cxx: clang++, preset: asan }
+          - { os: ubuntu-24.04, cxx: clang++, preset: ubsan }
+          - { os: macos-15, cxx: clang++, preset: tsan }
+    env:
+      CXX: ${{ matrix.cxx }}
+      PRESET: ${{ matrix.preset }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GoogleTest and build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake make g++ clang libgtest-dev
+      - name: Install GoogleTest (macOS)
+        if: runner.os == 'macOS'
+        run: brew list --versions googletest || brew install googletest
+      - name: Configure
+        run: cmake --preset "$PRESET"
+      - name: Build
+        run: cmake --build --preset "$PRESET" --parallel 2
+      - name: Test
+        run: ctest --preset "$PRESET"
