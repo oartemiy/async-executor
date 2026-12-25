@@ -1,23 +1,133 @@
 # async-executor
 
-A C++20 thread pool with task dependencies, triggers, deadlines and composable futures.
-This project grew out of a concurrency course assignment.
+Пул потоков для **C++20** с зависимостями между задачами, таймерами и кооперативной отменой. Пока задача ждёт выполнения зависимостей, рабочие потоки свободны для других вычислений.
 
-## Build and test
+[Быстрый старт](#быстрый-старт) · [Подключение](#подключение) · [Планирование](#планирование) · [Отмена](#отмена) · [Тесты](#тесты)
 
-Requires CMake 3.24+, a C++20 compiler with std::jthread support and GoogleTest for tests.
-Use -DBUILD_TESTING=OFF to build only the library.
+## Быстрый старт
+
+Две задачи возвращают число запросов за два соседних часа. Когда обе завершатся, третья сложит результаты. Главный поток ждёт только итоговую сумму.
+
+```cpp
+#include <async/thread_pool.hpp>
+#include <iostream>
+
+int main() {
+    async::ThreadPool pool(2);
+    auto executor = pool.GetExecutor();
+
+    auto first = executor.Invoke([] { return 120; });
+    auto second = executor.Invoke([] { return 85; });
+
+    auto hours = executor.WhenAll<int>({first, second});
+    auto total = executor.Then(hours, [hours] {
+        auto counts = hours->Get();
+        return counts[0] + counts[1];
+    });
+
+    std::cout << total->Get() << '\n';  // 205
+}
+```
+
+`Then` запускает продолжение при любом исходе предыдущей задачи. Вызов `hours->Get()` внутри продолжения возвращает результат или передаёт исключение дальше.
+
+## Подключение
+
+Понадобятся CMake 3.24+ и компилятор со стандартной библиотекой C++20, которая поддерживает `std::jthread` и `std::stop_token`. GoogleTest нужен только для тестов.
+
+Если репозиторий находится в `external/async-executor`, подключите библиотеку к своей цели `app`:
+
+```cmake
+add_subdirectory(external/async-executor)
+target_link_libraries(app PRIVATE async::executor)
+```
+
+Библиотеку без тестов можно собрать из корня репозитория.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake -S . -B build-lib -DBUILD_TESTING=OFF
+cmake --build build-lib --parallel
+```
+
+## Планирование
+
+| Метод | Когда задача готова к запуску | Что вернёт `Get()` |
+|---|---|---|
+| `Invoke(fn, args...)` | Сразу после отправки | Результат вызова `fn` |
+| `Then(input, fn)` | После завершения `input` | Результат продолжения |
+| `WhenAll(inputs)` | После завершения всех задач | Значения в порядке входного вектора |
+| `WhenFirst(inputs)` | После первого завершения | Результат первой завершившейся задачи |
+| `WhenAllBeforeDeadline(inputs, deadline)` | Когда завершились все задачи или наступил дедлайн | Значения задач, завершившихся к дедлайну |
+
+Дедлайн задаётся абсолютным временем `async::Clock::time_point`. Он определяет момент готовности. Фактический запуск зависит от наличия свободного потока. Опоздавшие задачи продолжают работу, их результаты и ошибки в выборку не попадают.
+
+`WhenFirst` требует хотя бы одну задачу. Для пустого набора оба варианта `WhenAll` готовы сразу.
+
+### Результаты и аргументы
+
+- `Get()` ждёт завершения и возвращает копию результата. Его можно вызывать повторно. Для результата нужен копируемый тип.
+- `Future<void>::Get()` ожидает завершения и передаёт ошибки. Все три комбинатора поддерживают `void`. Явные `Invoke<void>` и `Then<void>` отбрасывают возвращаемое значение. Для совместимости сохранён `async::Unit`.
+- `Invoke` и `Then` поддерживают лямбды с захватом `std::unique_ptr`. В `Invoke` аргументы сохраняются по значению. Для передачи ссылки используйте `std::ref` и обеспечьте время жизни объекта до завершения задачи.
+
+### Собственные задачи
+
+Для наследников [Task](include/async/task.hpp) задайте условия до вызова `Submit()`. Задача готова, как только выполнится **любое** из заданных условий:
+
+- завершились все зависимости из `AddDependency()`;
+- завершился хотя бы один триггер из `AddTrigger()`;
+- наступило время из `SetTimeTrigger()`.
+
+Без ограничений задача сразу попадает в очередь готовых. Ошибка и отмена тоже считаются завершением.
+
+## Отмена
+
+Если функция принимает `std::stop_token` первым аргументом, `Invoke` и `Then` передают токен конкретной задачи. При наличии обеих перегрузок библиотека выбирает вариант с токеном.
+
+```cpp
+auto work = executor.Invoke([](std::stop_token token, int count) {
+    for (int i = 0; i < count; ++i) {
+        if (token.stop_requested()) {
+            throw async::TaskCancelled{};
+        }
+        // Обработать очередной блок данных.
+    }
+}, 1000);
+
+work->Cancel();
+try {
+    work->Get();
+} catch (const async::TaskCancelled&) {
+    // Задача отменена до запуска или подтвердила остановку.
+}
+```
+
+До запуска `Cancel()` отменяет задачу сразу. Во время работы он запрашивает остановку. Функция может вернуть частичный результат, выбросить `async::TaskCancelled` или завершиться с другой ошибкой. `Wait()` и `Get()` дождутся выхода из функции.
+
+Повторные запросы безопасны. В собственных задачах доступны `GetStopToken()` и `IsStopRequested()`. Обработчик `std::stop_callback` может выполниться прямо внутри `Cancel()`, поэтому не ждите в нём завершения той же задачи.
+
+## Время жизни пула
+
+[ThreadPool](include/async/thread_pool.hpp) владеет потоками и планировщиком. [Executor](include/async/executor.hpp) хранит слабую ссылку на планировщик. Захватывайте `executor` по значению в лямбдах. Захват `shared_ptr<ThreadPool>` в ожидающей задаче может создать цикл владения.
+
+- `StartShutdown()` прекращает приём задач и отменяет ожидающие выполнения условий. Рабочие потоки завершают текущие задачи и обрабатывают очередь готовых.
+- `WaitShutdown()` ждёт завершения потоков. Вызов из рабочего потока того же пула выбрасывает `std::logic_error`.
+- После остановки или уничтожения пула отправка через сохранённый `Executor` отменяет новую задачу.
+
+> [!IMPORTANT]
+> При уничтожении пула извне деструктор дожидается рабочих потоков. Если последнюю ссылку на пул освобождает его рабочий поток, деструктор отсоединяет потоки. Они могут продолжить работу после возврата из деструктора. Учитывайте это при захвате данных по ссылке.
+
+## Тесты
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-### Sanitizers
+<details>
+<summary>Проверка с AddressSanitizer и ThreadSanitizer</summary>
 
-Use separate build directories for AddressSanitizer and ThreadSanitizer.
-Both the library and tests are instrumented.
+Каждый санитайзер использует отдельную директорию сборки. CMake включает проверки для библиотеки и тестов.
 
 ```sh
 for mode in address thread; do
@@ -27,117 +137,8 @@ for mode in address thread; do
 done
 ```
 
-## Example
+</details>
 
-Link the CMake target `async::executor` after including this project with `add_subdirectory`.
+Примеры в тестах: [передача аргументов](tests/invoke_test.cpp) · [отмена](tests/cancellation_test.cpp) · [время жизни](tests/lifetime_test.cpp) · [`Future<void>`](tests/void_future_test.cpp).
 
-```cpp
-#include <async/thread_pool.hpp>
-#include <iostream>
-
-int main() {
-    async::ThreadPool pool(2);
-    auto executor = pool.GetExecutor();
-    auto input = executor.Invoke<int>([] { return 21; });
-    auto result = executor.Then<int>(input, [input] { return input->Get() * 2; });
-    std::cout << result->Get() << '\n';
-}
-```
-
-## Execution and lifetime
-
-ThreadPool owns the workers and scheduler. GetExecutor returns a copyable submission
-handle backed by a weak reference. Capture that handle by value in callbacks.
-Capturing a shared owner of ThreadPool itself can create a cycle with pending work.
-Submitting through a handle after shutdown or pool destruction cancels a new task.
-Cancellation releases the callback of a future that has not started.
-
-To migrate, replace `Executor pool(n)` or `MakeThreadPoolExecutor(n)` with
-`ThreadPool pool(n)`. Use `pool.GetExecutor()` for submission and combinators.
-Keep the pool alive for the duration of the work and call shutdown methods on it.
-
-Configure dependencies, triggers and deadlines before submitting a task.
-A task becomes runnable when all registered dependencies finish, any trigger finishes,
-or its deadline arrives. Unconstrained tasks are immediately runnable.
-
-StartShutdown rejects new submissions and cancels tasks still waiting for conditions.
-Workers drain the ready queue. Calling WaitShutdown from a worker of the same pool
-throws std::logic_error. External destruction joins all workers. If the last owner
-is released on a worker, the destructor detaches the workers. They keep the scheduler
-alive and may continue after the destructor returns. Keep data referenced by tasks
-alive until the tasks finish.
-
-## Move-only callbacks and arguments
-
-Invoke and Then store callbacks directly in the task. Move an owning argument
-into Invoke or capture it in a continuation. The task releases its callback on
-completion, failure or cancellation.
-
-```cpp
-async::ThreadPool pool(2);
-auto executor = pool.GetExecutor();
-auto input = executor.Invoke([](std::unique_ptr<int> p) { return *p; },
-                             std::make_unique<int>(40));
-auto result = executor.Then(input, [input, delta = std::make_unique<int>(2)] {
-    return input->Get() + *delta;
-});
-```
-
-Get returns a copy for non-void futures. Use copyable result types.
-For side effects, return void directly. Explicit Invoke<void> and Then<void>
-discard the callback result. Unit remains available for compatibility.
-
-## Void futures
-
-```cpp
-async::ThreadPool pool(2);
-auto executor = pool.GetExecutor();
-auto a = executor.Invoke([] { /* first operation */ });
-auto b = executor.Invoke([] { /* second operation */ });
-auto both = executor.WhenAll<void>({a, b});
-auto next = executor.Then(both, [both] {
-    both->Get();  // Propagate any failure before continuing.
-    return 42;
-});
-```
-
-Get on a void future waits and propagates exceptions or cancellation.
-Then runs after the input finishes, including failure or cancellation.
-All three combinators accept void inputs and return FuturePtr<void>.
-WhenFirst propagates the first completion. WhenAll waits for every input.
-WhenAllBeforeDeadline finishes when all inputs finish or the deadline arrives.
-It propagates errors only from inputs finished by the deadline and leaves
-unfinished work running. Empty batches finish without waiting for a timer.
-WhenFirst requires at least one input.
-
-## Cooperative cancellation
-
-Invoke and Then pass a per-task std::stop_token as the first argument when
-the callback accepts it. This overload wins if both forms are callable.
-Custom Task subclasses can call GetStopToken() or IsStopRequested().
-
-```cpp
-async::ThreadPool pool(2);
-auto work = pool.GetExecutor().Invoke([](std::stop_token token, int count) {
-    for (int i = 0; i < count; ++i) {
-        if (token.stop_requested()) {
-            throw async::TaskCancelled{};
-        }
-        // Process one block here.
-    }
-}, 1000);
-work->Cancel();
-try {
-    work->Get();
-} catch (const async::TaskCancelled&) {
-    // Canceled before starting or acknowledged by the callback.
-}
-```
-
-Cancel prevents a pending task from starting. For running work it only requests
-a stop. Wait and Get still wait for the callback to exit. Returning normally
-publishes the result, including partial results. Throwing async::TaskCancelled
-marks the task canceled, including when propagated from another future's Get.
-Other exceptions mark it failed. Repeated requests are safe. Stop callbacks may
-run synchronously inside Cancel. Do not wait for the same task in a stop callback.
-Shutdown still drains ready tasks and does not interrupt running work.
+Проект вырос из учебного задания по многопоточности на C++.
