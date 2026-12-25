@@ -27,7 +27,9 @@ private:
         TimePoint deadline;
         std::weak_ptr<Task> task;
 
-        auto operator<=>(const Timer& other) const { return deadline <=> other.deadline; }
+        auto operator<=>(const Timer& other) const {
+            return deadline <=> other.deadline;
+        }
     };
 
     void ProcessExpiredTimersLocked();

@@ -32,18 +32,29 @@ done
 Link the CMake target `async::executor` after including this project with `add_subdirectory`.
 
 ```cpp
-#include <async/executor.hpp>
+#include <async/thread_pool.hpp>
 #include <iostream>
 
 int main() {
-    async::Executor pool(2);
-    auto input = pool.Invoke<int>([] { return 21; });
-    auto result = pool.Then<int>(input, [input] { return input->Get() * 2; });
+    async::ThreadPool pool(2);
+    auto executor = pool.GetExecutor();
+    auto input = executor.Invoke<int>([] { return 21; });
+    auto result = executor.Then<int>(input, [input] { return input->Get() * 2; });
     std::cout << result->Get() << '\n';
 }
 ```
 
 ## Execution and lifetime
+
+ThreadPool owns the workers and scheduler. GetExecutor returns a copyable submission
+handle backed by a weak reference. Capture that handle by value in callbacks.
+Capturing a shared owner of ThreadPool itself can create a cycle with pending work.
+Submitting through a handle after shutdown or pool destruction cancels a new task.
+Cancellation releases the callback of a future that has not started.
+
+To migrate, replace `Executor pool(n)` or `MakeThreadPoolExecutor(n)` with
+`ThreadPool pool(n)`. Use `pool.GetExecutor()` for submission and combinators.
+Keep the pool alive for the duration of the work and call shutdown methods on it.
 
 Configure dependencies, triggers and deadlines before submitting a task.
 A task becomes runnable when all registered dependencies finish, any trigger finishes,

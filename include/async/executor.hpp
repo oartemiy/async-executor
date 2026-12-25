@@ -3,68 +3,49 @@
 #include <async/future.hpp>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 #include <vector>
-#include "async/detail/scheduler.hpp"
 
 namespace async {
 
 class Executor {
 public:
-    explicit Executor(int num_threads);
-    Executor(const Executor&) = delete;
-    Executor& operator=(const Executor&) = delete;
-    Executor(Executor&&) = delete;
-    Executor& operator=(Executor&&) = delete;
-    ~Executor();
-
-    void Submit(std::shared_ptr<Task> task);
-
-    void StartShutdown();
-    void WaitShutdown();
+    void Submit(std::shared_ptr<Task> task) const;
 
     template <class T>
-    FuturePtr<T> Invoke(std::function<T()> fn);
+    FuturePtr<T> Invoke(std::function<T()> fn) const;
 
     template <class Y, class T>
-    FuturePtr<Y> Then(FuturePtr<T> input, std::function<Y()> fn);
+    FuturePtr<Y> Then(FuturePtr<T> input, std::function<Y()> fn) const;
 
     template <class T>
-    FuturePtr<std::vector<T>> WhenAll(std::vector<FuturePtr<T>> all);
+    FuturePtr<std::vector<T>> WhenAll(std::vector<FuturePtr<T>> all) const;
 
     template <class T>
-    FuturePtr<T> WhenFirst(std::vector<FuturePtr<T>> all);
+    FuturePtr<T> WhenFirst(std::vector<FuturePtr<T>> all) const;
 
     template <class T>
     FuturePtr<std::vector<T>> WhenAllBeforeDeadline(std::vector<FuturePtr<T>> all,
-                                                    TimePoint deadline);
+                                                    TimePoint deadline) const;
 
 private:
-    static void WorkerThread(std::shared_ptr<detail::Scheduler> sched);
-
-    inline static thread_local detail::Scheduler* current_scheduler = nullptr;
-
-    bool IsWorkerThread() const noexcept;
-
-    std::shared_ptr<detail::Scheduler> scheduler_;
-    std::vector<std::jthread> workers_;
-    std::once_flag join_flag_;
+    friend class ThreadPool;
+    explicit Executor(const std::shared_ptr<detail::Scheduler>& scheduler) noexcept
+        : scheduler_(scheduler) {
+    }
+    std::weak_ptr<detail::Scheduler> scheduler_;
 };
 
-std::shared_ptr<Executor> MakeThreadPoolExecutor(int num_threads);
-
 template <typename T>
-FuturePtr<T> Executor::Invoke(std::function<T()> fn) {
+FuturePtr<T> Executor::Invoke(std::function<T()> fn) const {
     auto future_ptr = std::make_shared<Future<T>>(std::move(fn));
     Submit(future_ptr);
     return future_ptr;
 }
 
 template <typename Y, typename T>
-FuturePtr<Y> Executor::Then(FuturePtr<T> input, std::function<Y()> fn) {
+FuturePtr<Y> Executor::Then(FuturePtr<T> input, std::function<Y()> fn) const {
     auto future_ptr = std::make_shared<Future<Y>>(std::move(fn));
     future_ptr->AddDependency(input);
     Submit(future_ptr);
@@ -72,7 +53,7 @@ FuturePtr<Y> Executor::Then(FuturePtr<T> input, std::function<Y()> fn) {
 }
 
 template <class T>
-FuturePtr<std::vector<T>> Executor::WhenAll(std::vector<FuturePtr<T>> all) {
+FuturePtr<std::vector<T>> Executor::WhenAll(std::vector<FuturePtr<T>> all) const {
     auto future_ptr = std::make_shared<Future<std::vector<T>>>([all] {
         std::vector<T> results;
         results.reserve(all.size());
@@ -89,7 +70,7 @@ FuturePtr<std::vector<T>> Executor::WhenAll(std::vector<FuturePtr<T>> all) {
 }
 
 template <class T>
-FuturePtr<T> Executor::WhenFirst(std::vector<FuturePtr<T>> all) {
+FuturePtr<T> Executor::WhenFirst(std::vector<FuturePtr<T>> all) const {
     if (all.empty()) {
         throw std::runtime_error{"WhenFirst requires at least one future"};
     }
@@ -114,7 +95,7 @@ FuturePtr<T> Executor::WhenFirst(std::vector<FuturePtr<T>> all) {
 
 template <class T>
 FuturePtr<std::vector<T>> Executor::WhenAllBeforeDeadline(std::vector<FuturePtr<T>> all,
-                                                          TimePoint deadline) {
+                                                          TimePoint deadline) const {
     auto future_ptr = std::make_shared<Future<std::vector<T>>>([all, deadline] {
         std::vector<T> results;
         results.reserve(all.size());

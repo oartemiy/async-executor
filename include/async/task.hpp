@@ -49,7 +49,7 @@ public:
 private:
     enum class TaskState { Created, Cancelled, Running, Failed, Completed };
 
-    friend class Executor;
+    friend class ThreadPool;
     friend class detail::Scheduler;
 
     TaskState state_ = TaskState::Created;
@@ -71,6 +71,8 @@ private:
     bool has_triggers_ = false;
     bool has_dependencies_ = false;
 
+    virtual void OnCanceled() noexcept {
+    }
     void Execute();
 
     bool IsFinishedLocked() const;

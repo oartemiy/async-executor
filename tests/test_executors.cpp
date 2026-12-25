@@ -4,20 +4,14 @@
 #include <chrono>
 #include <atomic>
 
-#include <async/executor.hpp>
+#include <async/thread_pool.hpp>
 
-using async::Executor;
-using async::MakeThreadPoolExecutor;
 using async::Task;
+using async::ThreadPool;
 
-typedef std::function<std::shared_ptr<Executor>()> ExecutorMaker;
-
-struct ExecutorsTest : public testing::TestWithParam<ExecutorMaker> {
-    std::shared_ptr<Executor> pool;
-
-    ExecutorsTest() {
-        pool = GetParam()();
-    }
+struct ExecutorsTest : public testing::TestWithParam<int> {
+    std::shared_ptr<ThreadPool> pool = std::make_shared<ThreadPool>(GetParam());
+    async::Executor executor = pool->GetExecutor();
 };
 
 TEST_P(ExecutorsTest, Destructor) {
@@ -58,7 +52,7 @@ public:
 TEST_P(ExecutorsTest, RunSingleTask) {
     auto task = std::make_shared<TestTask>();
 
-    pool->Submit(task);
+    executor.Submit(task);
 
     task->Wait();
 
@@ -71,7 +65,7 @@ TEST_P(ExecutorsTest, RunSingleTask) {
 TEST_P(ExecutorsTest, RunSingleFailingTask) {
     auto task = std::make_shared<FailingTestTask>();
 
-    pool->Submit(task);
+    executor.Submit(task);
 
     task->Wait();
 
@@ -91,7 +85,7 @@ TEST_P(ExecutorsTest, CancelSingleTask) {
     EXPECT_TRUE(task->IsCanceled());
     EXPECT_FALSE(task->IsFailed());
 
-    pool->Submit(task);
+    executor.Submit(task);
     task->Wait();
 
     EXPECT_FALSE(task->IsCompleted());
@@ -105,12 +99,12 @@ TEST_P(ExecutorsTest, TaskWithSingleDependency) {
 
     task->AddDependency(dependency);
 
-    pool->Submit(task);
+    executor.Submit(task);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     EXPECT_FALSE(task->IsFinished());
 
-    pool->Submit(dependency);
+    executor.Submit(dependency);
 
     task->Wait();
     EXPECT_TRUE(task->IsFinished());
@@ -122,13 +116,13 @@ TEST_P(ExecutorsTest, TaskWithSingleCompletedDependency) {
 
     task->AddDependency(dependency);
 
-    pool->Submit(dependency);
+    executor.Submit(dependency);
     dependency->Wait();
 
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     ASSERT_FALSE(task->IsFinished());
 
-    pool->Submit(task);
+    executor.Submit(task);
     task->Wait();
     ASSERT_TRUE(task->IsFinished());
 }
@@ -139,12 +133,12 @@ TEST_P(ExecutorsTest, FailedDependencyIsConsideredCompleted) {
 
     task->AddDependency(dependency);
 
-    pool->Submit(task);
+    executor.Submit(task);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     EXPECT_FALSE(task->IsFinished());
 
-    pool->Submit(dependency);
+    executor.Submit(dependency);
 
     task->Wait();
     EXPECT_TRUE(task->IsFinished());
@@ -156,7 +150,7 @@ TEST_P(ExecutorsTest, CanceledDependencyIsConsideredCompleted) {
 
     task->AddDependency(dependency);
 
-    pool->Submit(task);
+    executor.Submit(task);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     EXPECT_FALSE(task->IsFinished());
@@ -168,12 +162,12 @@ TEST_P(ExecutorsTest, CanceledDependencyIsConsideredCompleted) {
 }
 
 struct RecursiveTask : public Task {
-    RecursiveTask(int n, std::shared_ptr<Executor> executor) : n_(n), executor_(executor) {
+    RecursiveTask(int n, std::shared_ptr<ThreadPool> executor) : n_(n), executor_(executor) {
     }
 
     void Run() {
         if (n_ > 0) {
-            executor_->Submit(std::make_shared<RecursiveTask>(n_ - 1, executor_));
+            executor_->GetExecutor().Submit(std::make_shared<RecursiveTask>(n_ - 1, executor_));
         }
 
         if (n_ == 0) {
@@ -183,12 +177,12 @@ struct RecursiveTask : public Task {
 
 private:
     const int n_;
-    const std::shared_ptr<Executor> executor_;
+    const std::shared_ptr<ThreadPool> executor_;
 };
 
 TEST_P(ExecutorsTest, RunRecursiveTask) {
     auto task = std::make_shared<RecursiveTask>(100, pool);
-    pool->Submit(task);
+    executor.Submit(task);
 
     pool->WaitShutdown();
 }
@@ -198,12 +192,12 @@ TEST_P(ExecutorsTest, TaskWithSingleTrigger) {
     auto trigger = std::make_shared<TestTask>();
 
     task->AddTrigger(trigger);
-    pool->Submit(task);
+    executor.Submit(task);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     EXPECT_FALSE(task->IsFinished());
 
-    pool->Submit(trigger);
+    executor.Submit(trigger);
 
     task->Wait();
     EXPECT_TRUE(task->IsFinished());
@@ -214,12 +208,12 @@ TEST_P(ExecutorsTest, TaskWithSingleCompletedTrigger) {
     auto trigger = std::make_shared<TestTask>();
 
     task->AddTrigger(trigger);
-    pool->Submit(trigger);
+    executor.Submit(trigger);
     trigger->Wait();
 
     EXPECT_FALSE(task->IsFinished());
 
-    pool->Submit(task);
+    executor.Submit(task);
 
     task->Wait();
     EXPECT_TRUE(task->IsFinished());
@@ -233,9 +227,9 @@ TEST_P(ExecutorsTest, TaskWithTwoTrigger) {
     task->AddTrigger(trigger_a);
     task->AddTrigger(trigger_b);
 
-    pool->Submit(task);
-    pool->Submit(trigger_b);
-    pool->Submit(trigger_a);
+    executor.Submit(task);
+    executor.Submit(trigger_b);
+    executor.Submit(trigger_a);
 
     task->Wait();
     EXPECT_TRUE(task->IsFinished());
@@ -249,18 +243,18 @@ TEST_P(ExecutorsTest, MultipleDependencies) {
     task->AddDependency(dep1);
     task->AddDependency(dep2);
 
-    pool->Submit(task);
+    executor.Submit(task);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     EXPECT_FALSE(task->IsFinished());
 
-    pool->Submit(dep1);
+    executor.Submit(dep1);
     dep1->Wait();
 
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     EXPECT_FALSE(task->IsFinished());
 
-    pool->Submit(dep2);
+    executor.Submit(dep2);
     task->Wait();
 
     EXPECT_TRUE(task->IsFinished());
@@ -271,7 +265,7 @@ TEST_P(ExecutorsTest, TaskWithSingleTimeTrigger) {
 
     task->SetTimeTrigger(std::chrono::system_clock::now() + std::chrono::milliseconds(200));
 
-    pool->Submit(task);
+    executor.Submit(task);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     EXPECT_FALSE(task->IsFinished());
@@ -287,8 +281,8 @@ TEST_P(ExecutorsTest, DISABLED_TaskTriggeredByTimeAndDep) {
     task->AddDependency(dep);
     task->SetTimeTrigger(std::chrono::system_clock::now() + std::chrono::milliseconds(2));
 
-    pool->Submit(task);
-    pool->Submit(dep);
+    executor.Submit(task);
+    executor.Submit(dep);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
     EXPECT_TRUE(task->IsFinished());
@@ -303,8 +297,8 @@ TEST_P(ExecutorsTest, MultipleTimerTriggers) {
     task_a->SetTimeTrigger(std::chrono::system_clock::now() + std::chrono::milliseconds(50));
     task_b->SetTimeTrigger(std::chrono::system_clock::now() + std::chrono::milliseconds(1));
 
-    pool->Submit(task_a);
-    pool->Submit(task_b);
+    executor.Submit(task_a);
+    executor.Submit(task_b);
 
     task_a->Wait();
     EXPECT_TRUE(task_b->IsFinished());
@@ -317,8 +311,8 @@ TEST_P(ExecutorsTest, MultipleTimerTriggersWithReverseOrder) {
     task_a->SetTimeTrigger(std::chrono::system_clock::now() + std::chrono::milliseconds(50));
     task_b->SetTimeTrigger(std::chrono::system_clock::now() + std::chrono::milliseconds(1));
 
-    pool->Submit(task_b);
-    pool->Submit(task_a);
+    executor.Submit(task_b);
+    executor.Submit(task_a);
 
     task_b->Wait();
     EXPECT_FALSE(task_a->IsFinished());
@@ -330,7 +324,7 @@ TEST_P(ExecutorsTest, PossibleToCancelAfterSubmit) {
         auto task = std::make_shared<SlowTask>();
         tasks.push_back(task);
 
-        pool->Submit(task);
+        executor.Submit(task);
 
         task->Cancel();
     }
@@ -350,7 +344,7 @@ TEST_P(ExecutorsTest, DISABLED_CancelAfterDetroyOfExecutor) {
     auto first = std::make_shared<TestTask>();
     auto second = std::make_shared<TestTask>();
     first->AddDependency(second);
-    pool->Submit(first);
+    executor.Submit(first);
 
     pool.reset();
 
@@ -359,14 +353,14 @@ TEST_P(ExecutorsTest, DISABLED_CancelAfterDetroyOfExecutor) {
 }
 
 struct RecursiveGrowingTask : public Task {
-    RecursiveGrowingTask(int n, int fanout, std::shared_ptr<Executor> executor)
+    RecursiveGrowingTask(int n, int fanout, std::shared_ptr<ThreadPool> executor)
         : n_(n), fanout_(fanout), executor_(executor) {
     }
 
     void Run() {
         if (n_ > 0) {
             for (int i = 0; i < fanout_; ++i) {
-                executor_->Submit(
+                executor_->GetExecutor().Submit(
                     std::make_shared<RecursiveGrowingTask>(n_ - 1, fanout_, executor_));
             }
         }
@@ -378,17 +372,14 @@ struct RecursiveGrowingTask : public Task {
 
 private:
     const int n_, fanout_;
-    const std::shared_ptr<Executor> executor_;
+    const std::shared_ptr<ThreadPool> executor_;
 };
 
 TEST_P(ExecutorsTest, NoDeadlockWhenSubmittingFromTaskBody) {
     auto task = std::make_shared<RecursiveGrowingTask>(5, 10, pool);
-    pool->Submit(task);
+    executor.Submit(task);
 
     pool->WaitShutdown();
 }
 
-INSTANTIATE_TEST_SUITE_P(ThreadPool, ExecutorsTest,
-                        ::testing::Values([] { return MakeThreadPoolExecutor(1); },
-                                          [] { return MakeThreadPoolExecutor(2); },
-                                          [] { return MakeThreadPoolExecutor(10); }));
+INSTANTIATE_TEST_SUITE_P(ThreadPool, ExecutorsTest, ::testing::Values(1, 2, 10));

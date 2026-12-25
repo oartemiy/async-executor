@@ -147,6 +147,8 @@ void Task::Cancel() {
     }
     NotifyTriggered();
     NotifyDependents();
+    // Destroy user captures outside all locks.
+    OnCanceled();
 }
 
 void Task::Complete() {

@@ -28,6 +28,9 @@ public:
     void Run() override;
 
 private:
+    void OnCanceled() noexcept final {
+        func_ = nullptr;
+    }
     std::function<T()> func_;
     std::optional<T> result_;
 };
@@ -38,7 +41,7 @@ Future<T>::Future(std::function<T()> fn) : func_(std::move(fn)) {
 
 template <typename T>
 void Future<T>::Run() {
-    auto func = std::move(func_);
+    auto func = std::exchange(func_, nullptr);
     result_.emplace(func());
 }
 
