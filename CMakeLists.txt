@@ -29,6 +29,8 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
             tests/lifetime_test.cpp
             tests/test_executors.cpp
             tests/test_future.cpp
+            tests/work_stealing_queue_test.cpp
+            tests/work_stealing_test.cpp
         )
         target_link_libraries(executor_tests PRIVATE async::executor GTest::gtest_main)
 
