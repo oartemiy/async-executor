@@ -109,3 +109,35 @@ WhenAllBeforeDeadline finishes when all inputs finish or the deadline arrives.
 It propagates errors only from inputs finished by the deadline and leaves
 unfinished work running. Empty batches finish without waiting for a timer.
 WhenFirst requires at least one input.
+
+## Cooperative cancellation
+
+Invoke and Then pass a per-task std::stop_token as the first argument when
+the callback accepts it. This overload wins if both forms are callable.
+Custom Task subclasses can call GetStopToken() or IsStopRequested().
+
+```cpp
+async::ThreadPool pool(2);
+auto work = pool.GetExecutor().Invoke([](std::stop_token token, int count) {
+    for (int i = 0; i < count; ++i) {
+        if (token.stop_requested()) {
+            throw async::TaskCancelled{};
+        }
+        // Process one block here.
+    }
+}, 1000);
+work->Cancel();
+try {
+    work->Get();
+} catch (const async::TaskCancelled&) {
+    // Canceled before starting or acknowledged by the callback.
+}
+```
+
+Cancel prevents a pending task from starting. For running work it only requests
+a stop. Wait and Get still wait for the callback to exit. Returning normally
+publishes the result, including partial results. Throwing async::TaskCancelled
+marks the task canceled, including when propagated from another future's Get.
+Other exceptions mark it failed. Repeated requests are safe. Stop callbacks may
+run synchronously inside Cancel. Do not wait for the same task in a stop callback.
+Shutdown still drains ready tasks and does not interrupt running work.

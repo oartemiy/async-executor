@@ -18,13 +18,12 @@ concept Storable =
     std::is_move_constructible_v<std::decay_t<T>> && std::constructible_from<std::decay_t<T>, T&&>;
 
 template <typename F, typename... Args>
-using InvokeResult = std::invoke_result_t<std::decay_t<F>&, std::decay_t<Args>&&...>;
+using InvokeResult = StopResult<std::decay_t<F>, std::decay_t<Args>&&...>;
 
 template <typename F, typename... Args>
-concept FutureCallable =
-    Storable<F> && (Storable<Args> && ...) &&
-    std::invocable<std::decay_t<F>&, std::decay_t<Args>&&...> &&
-    (std::is_object_v<InvokeResult<F, Args...>> || std::is_void_v<InvokeResult<F, Args...>>);
+concept FutureCallable = Storable<F> && (Storable<Args> && ...) && requires {
+    typename InvokeResult<F, Args...>;
+} && (std::is_object_v<InvokeResult<F, Args...>> || std::is_void_v<InvokeResult<F, Args...>>);
 
 template <typename R, typename F, typename... Args>
 concept CompatibleCall =
@@ -89,9 +88,9 @@ private:
 template <typename R, typename F, typename... Args>
     requires detail::CompatibleCall<R, F, Args...>
 auto Executor::Invoke(F&& fn, Args&&... args) const {
-    auto wrapper = [func = std::forward<F>(fn),
-                    ... values = std::forward<Args>(args)]() mutable -> decltype(auto) {
-        return std::invoke(func, std::move(values)...);
+    auto wrapper = [func = std::forward<F>(fn), ... values = std::forward<Args>(args)](
+                       std::stop_token token) mutable -> decltype(auto) {
+        return detail::InvokeWithStop(std::move(token), func, std::move(values)...);
     };
     auto future_ptr = detail::MakeFuture<R>(std::move(wrapper));
     Submit(future_ptr);

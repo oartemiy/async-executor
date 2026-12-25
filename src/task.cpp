@@ -72,6 +72,9 @@ void Task::Execute() {
     if (TryStart()) {
         try {
             Run();
+        } catch (const TaskCancelled&) {
+            FinishCancellation(TaskState::Running);
+            return;
         } catch (...) {
             Fail(std::current_exception());
             return;
@@ -131,15 +134,32 @@ void Task::NotifyTriggered() {
 }
 
 void Task::Cancel() {
+    // A synchronous callback can release the caller’s last owning pointer.
+    auto keep_alive = weak_from_this().lock();
+    FinishCancellation(TaskState::Created);
+}
+
+void Task::FinishCancellation(TaskState expected) {
     std::shared_ptr<detail::Scheduler> scheduler;
+    bool request_only;
     {
         std::lock_guard lock(mutex_);
-        if (state_ != TaskState::Created) {
+        if (IsFinishedLocked()) {
             return;
         }
-        state_ = TaskState::Cancelled;
-        scheduler = scheduler_.lock();
-        finished_at_ = Clock::now();
+        request_only = state_ == TaskState::Running && expected == TaskState::Created;
+        if (!request_only) {
+            assert(state_ == expected);
+            state_ = TaskState::Cancelled;
+            scheduler = scheduler_.lock();
+            finished_at_ = Clock::now();
+        }
+    }
+
+    // Stop callbacks may synchronously re-enter Task methods.
+    stop_source_.request_stop();
+    if (request_only) {
+        return;
     }
     wait_cv_.notify_all();
     if (scheduler) {

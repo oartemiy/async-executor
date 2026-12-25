@@ -7,6 +7,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
+#include <stop_token>
 #include <vector>
 
 namespace async {
@@ -17,6 +19,12 @@ namespace detail {
 class Scheduler;
 
 }
+
+class TaskCancelled : public std::runtime_error {
+public:
+    TaskCancelled() : std::runtime_error("Task was cancelled") {
+    }
+};
 
 class Task : public std::enable_shared_from_this<Task> {
 public:
@@ -44,6 +52,14 @@ public:
 
     void Cancel();
 
+    [[nodiscard]] std::stop_token GetStopToken() const noexcept {
+        return stop_source_.get_token();
+    }
+
+    [[nodiscard]] bool IsStopRequested() const noexcept {
+        return stop_source_.stop_requested();
+    }
+
     void Wait();
 
 private:
@@ -62,6 +78,8 @@ private:
     std::optional<TimePoint> deadline_;
     std::optional<TimePoint> finished_at_;
 
+    std::stop_source stop_source_;
+
     std::size_t remaining_dependencies_ = 0;
     std::weak_ptr<detail::Scheduler> scheduler_;
     std::exception_ptr exc_ptr_ = nullptr;
@@ -79,6 +97,7 @@ private:
 
     bool TryStart();
 
+    void FinishCancellation(TaskState expected);
     void Complete();
     void Fail(std::exception_ptr exc_ptr);
 

@@ -32,7 +32,7 @@ T Future<T>::Get() {
     }
 
     if (IsCanceled()) {
-        throw std::runtime_error{"Task was cancelled"};
+        throw TaskCancelled{};
     }
 
     if constexpr (!std::is_void_v<T>) {
