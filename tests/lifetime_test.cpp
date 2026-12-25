@@ -104,7 +104,7 @@ TEST(ExecutorLifetime, WorkerCanJoinAnotherPool) {
 }  // namespace
 
 TEST(ExecutorLifetime, PendingCaptureDoesNotKeepPoolAlive) {
-    auto dependency = std::make_shared<async::Future<int>>([] { return 1; });
+    auto dependency = async::detail::MakeFuture([] { return 1; });
     async::FuturePtr<int> pending;
     std::weak_ptr<int> capture;
     {
@@ -135,7 +135,7 @@ TEST(ExecutorLifetime, ExpiredExecutorRejectsSubmission) {
 
 TEST(ExecutorLifetime, CancelReleasesCaptureWhileFutureIsRetained) {
     async::ThreadPool pool(1);
-    auto dependency = std::make_shared<async::Future<int>>([] { return 0; });
+    auto dependency = async::detail::MakeFuture([] { return 0; });
     auto token = std::make_shared<int>(1);
     std::weak_ptr<int> capture = token;
     auto future = pool.GetExecutor().Then<int>(dependency, [token] { return *token; });

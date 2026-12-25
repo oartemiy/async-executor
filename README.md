@@ -66,3 +66,46 @@ throws std::logic_error. External destruction joins all workers. If the last own
 is released on a worker, the destructor detaches the workers. They keep the scheduler
 alive and may continue after the destructor returns. Keep data referenced by tasks
 alive until the tasks finish.
+
+## Move-only callbacks and arguments
+
+Invoke and Then store callbacks directly in the task. Move an owning argument
+into Invoke or capture it in a continuation. The task releases its callback on
+completion, failure or cancellation.
+
+```cpp
+async::ThreadPool pool(2);
+auto executor = pool.GetExecutor();
+auto input = executor.Invoke([](std::unique_ptr<int> p) { return *p; },
+                             std::make_unique<int>(40));
+auto result = executor.Then(input, [input, delta = std::make_unique<int>(2)] {
+    return input->Get() + *delta;
+});
+```
+
+Get returns a copy for non-void futures. Use copyable result types.
+For side effects, return void directly. Explicit Invoke<void> and Then<void>
+discard the callback result. Unit remains available for compatibility.
+
+## Void futures
+
+```cpp
+async::ThreadPool pool(2);
+auto executor = pool.GetExecutor();
+auto a = executor.Invoke([] { /* first operation */ });
+auto b = executor.Invoke([] { /* second operation */ });
+auto both = executor.WhenAll<void>({a, b});
+auto next = executor.Then(both, [both] {
+    both->Get();  // Propagate any failure before continuing.
+    return 42;
+});
+```
+
+Get on a void future waits and propagates exceptions or cancellation.
+Then runs after the input finishes, including failure or cancellation.
+All three combinators accept void inputs and return FuturePtr<void>.
+WhenFirst propagates the first completion. WhenAll waits for every input.
+WhenAllBeforeDeadline finishes when all inputs finish or the deadline arrives.
+It propagates errors only from inputs finished by the deadline and leaves
+unfinished work running. Empty batches finish without waiting for a timer.
+WhenFirst requires at least one input.

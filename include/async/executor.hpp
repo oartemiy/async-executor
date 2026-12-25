@@ -1,33 +1,82 @@
 #pragma once
 
-#include <async/future.hpp>
+#include <async/detail/callable_task.hpp>
+#include <concepts>
 #include <functional>
 #include <memory>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace async {
 
+namespace detail {
+
+template <typename T>
+concept Storable =
+    std::is_move_constructible_v<std::decay_t<T>> && std::constructible_from<std::decay_t<T>, T&&>;
+
+template <typename F, typename... Args>
+using InvokeResult = std::invoke_result_t<std::decay_t<F>&, std::decay_t<Args>&&...>;
+
+template <typename F, typename... Args>
+concept FutureCallable =
+    Storable<F> && (Storable<Args> && ...) &&
+    std::invocable<std::decay_t<F>&, std::decay_t<Args>&&...> &&
+    (std::is_object_v<InvokeResult<F, Args...>> || std::is_void_v<InvokeResult<F, Args...>>);
+
+template <typename R, typename F, typename... Args>
+concept CompatibleCall =
+    FutureCallable<F, Args...> &&
+    (std::same_as<R, DeduceResult> || std::is_void_v<R> ||
+     (std::is_object_v<R> && std::convertible_to<InvokeResult<F, Args...>, R>));
+
+template <class T>
+using BatchResult = std::conditional_t<std::is_void_v<T>, void, std::vector<T>>;
+
+template <class T, class Predicate>
+BatchResult<T> Collect(const std::vector<FuturePtr<T>>& inputs, Predicate include) {
+    if constexpr (std::is_void_v<T>) {
+        for (const auto& input : inputs) {
+            if (include(input)) {
+                input->Get();  // Propagate cancellation and exceptions.
+            }
+        }
+    } else {
+        std::vector<T> results;
+        results.reserve(inputs.size());
+        for (const auto& input : inputs) {
+            if (include(input)) {
+                results.emplace_back(input->Get());
+            }
+        }
+        return results;
+    }
+}
+}  // namespace detail
+
 class Executor {
 public:
     void Submit(std::shared_ptr<Task> task) const;
 
-    template <class T>
-    FuturePtr<T> Invoke(std::function<T()> fn) const;
+    template <typename R = detail::DeduceResult, typename F, typename... Args>
+        requires detail::CompatibleCall<R, F, Args...>
+    auto Invoke(F&& fn, Args&&... args) const;
 
-    template <class Y, class T>
-    FuturePtr<Y> Then(FuturePtr<T> input, std::function<Y()> fn) const;
+    template <typename R = detail::DeduceResult, typename T, typename F>
+        requires detail::CompatibleCall<R, F>
+    auto Then(FuturePtr<T> input, F&& fn) const;
 
     template <class T>
-    FuturePtr<std::vector<T>> WhenAll(std::vector<FuturePtr<T>> all) const;
+    FuturePtr<detail::BatchResult<T>> WhenAll(std::vector<FuturePtr<T>> all) const;
 
     template <class T>
     FuturePtr<T> WhenFirst(std::vector<FuturePtr<T>> all) const;
 
     template <class T>
-    FuturePtr<std::vector<T>> WhenAllBeforeDeadline(std::vector<FuturePtr<T>> all,
-                                                    TimePoint deadline) const;
+    FuturePtr<detail::BatchResult<T>> WhenAllBeforeDeadline(std::vector<FuturePtr<T>> all,
+                                                            TimePoint deadline) const;
 
 private:
     friend class ThreadPool;
@@ -37,31 +86,31 @@ private:
     std::weak_ptr<detail::Scheduler> scheduler_;
 };
 
-template <typename T>
-FuturePtr<T> Executor::Invoke(std::function<T()> fn) const {
-    auto future_ptr = std::make_shared<Future<T>>(std::move(fn));
+template <typename R, typename F, typename... Args>
+    requires detail::CompatibleCall<R, F, Args...>
+auto Executor::Invoke(F&& fn, Args&&... args) const {
+    auto wrapper = [func = std::forward<F>(fn),
+                    ... values = std::forward<Args>(args)]() mutable -> decltype(auto) {
+        return std::invoke(func, std::move(values)...);
+    };
+    auto future_ptr = detail::MakeFuture<R>(std::move(wrapper));
     Submit(future_ptr);
     return future_ptr;
 }
 
-template <typename Y, typename T>
-FuturePtr<Y> Executor::Then(FuturePtr<T> input, std::function<Y()> fn) const {
-    auto future_ptr = std::make_shared<Future<Y>>(std::move(fn));
+template <typename R, typename T, typename F>
+    requires detail::CompatibleCall<R, F>
+auto Executor::Then(FuturePtr<T> input, F&& fn) const {
+    auto future_ptr = detail::MakeFuture<R>(std::forward<F>(fn));
     future_ptr->AddDependency(input);
     Submit(future_ptr);
     return future_ptr;
 }
 
 template <class T>
-FuturePtr<std::vector<T>> Executor::WhenAll(std::vector<FuturePtr<T>> all) const {
-    auto future_ptr = std::make_shared<Future<std::vector<T>>>([all] {
-        std::vector<T> results;
-        results.reserve(all.size());
-        for (auto& fut : all) {
-            results.emplace_back(fut->Get());
-        }
-        return results;
-    });
+FuturePtr<detail::BatchResult<T>> Executor::WhenAll(std::vector<FuturePtr<T>> all) const {
+    auto future_ptr = detail::MakeFuture(
+        [all] { return detail::Collect(all, [](const auto&) { return true; }); });
     for (auto& fut : all) {
         future_ptr->AddDependency(fut);
     }
@@ -74,12 +123,12 @@ FuturePtr<T> Executor::WhenFirst(std::vector<FuturePtr<T>> all) const {
     if (all.empty()) {
         throw std::runtime_error{"WhenFirst requires at least one future"};
     }
-    auto future_ptr = std::make_shared<Future<T>>([all] {
+    auto future_ptr = detail::MakeFuture([all] {
         TimePoint min_time = TimePoint::max();
         FuturePtr<T> min_time_task;
         for (auto& fut : all) {
             auto finished_at = fut->GetFinishedAt();
-            if (finished_at && min_time > finished_at.value()) {
+            if (finished_at && (!min_time_task || *finished_at < min_time)) {
                 min_time = *finished_at;
                 min_time_task = fut;
             }
@@ -94,19 +143,13 @@ FuturePtr<T> Executor::WhenFirst(std::vector<FuturePtr<T>> all) const {
 }
 
 template <class T>
-FuturePtr<std::vector<T>> Executor::WhenAllBeforeDeadline(std::vector<FuturePtr<T>> all,
-                                                          TimePoint deadline) const {
-    auto future_ptr = std::make_shared<Future<std::vector<T>>>([all, deadline] {
-        std::vector<T> results;
-        results.reserve(all.size());
-        for (auto& fut : all) {
-            auto finished_at = fut->GetFinishedAt();
-
-            if (finished_at && *finished_at <= deadline) {
-                results.emplace_back(fut->Get());
-            }
-        }
-        return results;
+FuturePtr<detail::BatchResult<T>> Executor::WhenAllBeforeDeadline(std::vector<FuturePtr<T>> all,
+                                                                  TimePoint deadline) const {
+    auto future_ptr = detail::MakeFuture([all, deadline] {
+        return detail::Collect(all, [deadline](const auto& input) {
+            auto finished = input->GetFinishedAt();
+            return finished && *finished <= deadline;
+        });
     });
     for (auto& fut : all) {
         future_ptr->AddDependency(fut);

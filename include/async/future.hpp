@@ -1,11 +1,10 @@
 #pragma once
 
 #include <async/task.hpp>
-#include <functional>
+#include <async/detail/result_storage.hpp>
 #include <memory>
-#include <optional>
 #include <stdexcept>
-#include <utility>
+#include <type_traits>
 
 namespace async {
 
@@ -15,35 +14,14 @@ class Future;
 template <class T>
 using FuturePtr = std::shared_ptr<Future<T>>;
 
-// Used instead of void in generic code
+// Kept for callers that need an explicit unit value.
 struct Unit {};
 
-template <class T>
-class Future : public Task {
+template <typename T>
+class Future : public Task, protected detail::ResultStorage<T> {
 public:
-    explicit Future(std::function<T()> fn);
-
     T Get();
-
-    void Run() override;
-
-private:
-    void OnCanceled() noexcept final {
-        func_ = nullptr;
-    }
-    std::function<T()> func_;
-    std::optional<T> result_;
 };
-
-template <typename T>
-Future<T>::Future(std::function<T()> fn) : func_(std::move(fn)) {
-}
-
-template <typename T>
-void Future<T>::Run() {
-    auto func = std::exchange(func_, nullptr);
-    result_.emplace(func());
-}
 
 template <typename T>
 T Future<T>::Get() {
@@ -57,7 +35,9 @@ T Future<T>::Get() {
         throw std::runtime_error{"Task was cancelled"};
     }
 
-    return result_.value();
+    if constexpr (!std::is_void_v<T>) {
+        return this->result_.value();
+    }
 }
 
 }  // namespace async

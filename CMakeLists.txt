@@ -16,6 +16,8 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
         find_package(GTest REQUIRED)
         add_executable(executor_tests
             tests/executor_test.cpp
+            tests/invoke_test.cpp
+            tests/void_future_test.cpp
             tests/lifetime_test.cpp
             tests/test_executors.cpp
             tests/test_future.cpp

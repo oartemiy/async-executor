@@ -19,9 +19,34 @@ TEST(Executor, ClosedPoolRejectsNewTasks) {
 
 TEST(Executor, TimerReleasesTaskWithOutstandingDependency) {
     async::ThreadPool pool(1);
-    auto pending = std::make_shared<async::Future<int>>([] { return 5; });
+    auto pending = async::detail::MakeFuture([] { return 5; });
     auto result = pool.GetExecutor().WhenAllBeforeDeadline<int>(
         {pending}, async::Clock::now() + std::chrono::milliseconds(5));
     EXPECT_TRUE(result->Get().empty());
     EXPECT_FALSE(pending->IsFinished());
 }
+
+namespace {
+template <typename F>
+concept CanInvoke = requires(const async::Executor& executor, F&& fn) {
+    executor.Invoke(std::forward<F>(fn));
+};
+
+struct RefQualified {
+    int operator()() & { return 42; }
+    double operator()() && { return 0.5; }
+};
+
+static_assert(CanInvoke<RefQualified>);
+static_assert(!CanInvoke<int>);
+static_assert(!CanInvoke<decltype([](int x) { return x; })>);
+static_assert(CanInvoke<decltype([] {})>);
+static_assert(CanInvoke<decltype([ptr = std::make_unique<int>(1)] { return *ptr; })>);
+
+TEST(Executor, InvokeDeducesStoredCallableResult) {
+    async::ThreadPool pool(1);
+    auto result = pool.GetExecutor().Invoke(RefQualified{});
+    static_assert(std::same_as<decltype(result), async::FuturePtr<int>>);
+    EXPECT_EQ(result->Get(), 42);
+}
+}  // namespace
