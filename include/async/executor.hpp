@@ -8,6 +8,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include "async/detail/scheduler.hpp"
 
 namespace async {
 
@@ -42,7 +43,11 @@ public:
                                                     TimePoint deadline);
 
 private:
-    void WorkerThread();
+    static void WorkerThread(std::shared_ptr<detail::Scheduler> sched);
+
+    inline static thread_local detail::Scheduler* current_scheduler = nullptr;
+
+    bool IsWorkerThread() const noexcept;
 
     std::shared_ptr<detail::Scheduler> scheduler_;
     std::vector<std::jthread> workers_;

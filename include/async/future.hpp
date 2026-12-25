@@ -33,11 +33,13 @@ private:
 };
 
 template <typename T>
-Future<T>::Future(std::function<T()> fn) : func_(std::move(fn)) {}
+Future<T>::Future(std::function<T()> fn) : func_(std::move(fn)) {
+}
 
 template <typename T>
 void Future<T>::Run() {
-    result_.emplace(func_());
+    auto func = std::move(func_);
+    result_.emplace(func());
 }
 
 template <typename T>

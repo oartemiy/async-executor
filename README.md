@@ -5,13 +5,26 @@ This project grew out of a concurrency course assignment.
 
 ## Build and test
 
-Requires CMake 3.20+, a C++20 compiler with std::jthread support and GoogleTest for tests.
+Requires CMake 3.24+, a C++20 compiler with std::jthread support and GoogleTest for tests.
 Use -DBUILD_TESTING=OFF to build only the library.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
+```
+
+### Sanitizers
+
+Use separate build directories for AddressSanitizer and ThreadSanitizer.
+Both the library and tests are instrumented.
+
+```sh
+for mode in address thread; do
+    cmake -S . -B "build-$mode" -DCMAKE_BUILD_TYPE=Debug -DASYNC_EXECUTOR_SANITIZER="$mode"
+    cmake --build "build-$mode" --parallel
+    ctest --test-dir "build-$mode" --output-on-failure
+done
 ```
 
 ## Example
@@ -37,6 +50,8 @@ A task becomes runnable when all registered dependencies finish, any trigger fin
 or its deadline arrives. Unconstrained tasks are immediately runnable.
 
 StartShutdown rejects new submissions and cancels tasks still waiting for conditions.
-Workers drain the ready queue. Call WaitShutdown from outside the pool.
-Keep the executor alive outside its workers until they finish. Releasing its last
-shared owner on a worker can cause that worker to join itself.
+Workers drain the ready queue. Calling WaitShutdown from a worker of the same pool
+throws std::logic_error. External destruction joins all workers. If the last owner
+is released on a worker, the destructor detaches the workers. They keep the scheduler
+alive and may continue after the destructor returns. Keep data referenced by tasks
+alive until the tasks finish.

@@ -15,6 +15,7 @@ using TimePoint = std::chrono::system_clock::time_point;
 using Clock = std::chrono::system_clock;
 namespace detail {
 class Scheduler;
+
 }
 
 class Task : public std::enable_shared_from_this<Task> {

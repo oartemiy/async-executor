@@ -16,10 +16,28 @@ if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
         find_package(GTest REQUIRED)
         add_executable(executor_tests
             tests/executor_test.cpp
+            tests/lifetime_test.cpp
             tests/test_executors.cpp
             tests/test_future.cpp
         )
         target_link_libraries(executor_tests PRIVATE async::executor GTest::gtest_main)
+
+        set(ASYNC_EXECUTOR_SANITIZER "none" CACHE STRING "Test instrumentation")
+        set_property(CACHE ASYNC_EXECUTOR_SANITIZER PROPERTY STRINGS none address thread)
+        if(NOT ASYNC_EXECUTOR_SANITIZER STREQUAL "none")
+            if(NOT ASYNC_EXECUTOR_SANITIZER MATCHES "^(address|thread)$")
+                message(FATAL_ERROR "Choose one sanitizer: address or thread")
+            endif()
+            if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+                message(FATAL_ERROR "Sanitizer builds require Clang or GCC")
+            endif()
+            foreach(target async_executor executor_tests)
+                target_compile_options(${target} PRIVATE
+                    -fsanitize=${ASYNC_EXECUTOR_SANITIZER} -fno-omit-frame-pointer -g)
+                target_link_options(${target} PRIVATE -fsanitize=${ASYNC_EXECUTOR_SANITIZER})
+            endforeach()
+        endif()
+
         include(GoogleTest)
         gtest_discover_tests(executor_tests PROPERTIES TIMEOUT 10)
     endif()
