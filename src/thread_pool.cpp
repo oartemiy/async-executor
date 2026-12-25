@@ -1,19 +1,21 @@
 #include <async/detail/scheduler.hpp>
 #include <async/thread_pool.hpp>
+#include <cstddef>
 #include <memory>
 #include <stdexcept>
 #include <thread>
 
 namespace async {
 
-ThreadPool::ThreadPool(int num_threads) : scheduler_(std::make_shared<detail::Scheduler>()) {
+ThreadPool::ThreadPool(int num_threads) {
     if (num_threads <= 0) {
         throw std::runtime_error{"Invalid numbers of threads. Required at least 1 thread"};
     }
+    scheduler_ = std::make_shared<detail::Scheduler>(num_threads);
     try {
         workers_.reserve(num_threads);
         for (int i = 0; i < num_threads; ++i) {
-            workers_.emplace_back(ThreadPool::WorkerThread, scheduler_);
+            workers_.emplace_back(ThreadPool::WorkerThread, scheduler_, i);
         }
     } catch (...) {
         StartShutdown();
@@ -23,17 +25,18 @@ ThreadPool::ThreadPool(int num_threads) : scheduler_(std::make_shared<detail::Sc
 }
 
 bool ThreadPool::IsWorkerThread() const noexcept {
-    return current_scheduler == scheduler_.get();
+    return scheduler_->IsWorkerThread();
 }
 
-void ThreadPool::WorkerThread(std::shared_ptr<detail::Scheduler> scheduler) {
-    current_scheduler = scheduler.get();
+void ThreadPool::WorkerThread(std::shared_ptr<detail::Scheduler> scheduler, std::size_t idx) {
+
+    scheduler->AttachWorker(idx);
 
     while (auto current_task = scheduler->Pop()) {
         current_task->Execute();
     }
 
-    current_scheduler = nullptr;
+    scheduler->DetachWorker();
 }
 
 void ThreadPool::StartShutdown() {

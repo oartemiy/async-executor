@@ -1,3 +1,5 @@
+#include <future>
+#include <thread>
 #include <async/thread_pool.hpp>
 #include <gtest/gtest.h>
 
@@ -50,3 +52,47 @@ TEST(Executor, InvokeDeducesStoredCallableResult) {
     EXPECT_EQ(result->Get(), 42);
 }
 }  // namespace
+
+TEST(Executor, BusyLocalQueueYieldsToGlobalWorkAndTimers) {
+    using namespace std::chrono_literals;
+    int executed = 0;
+    std::promise<void> release;
+    auto gate = release.get_future();
+    async::ThreadPool pool(1);
+    auto executor = pool.GetExecutor();
+    auto producer = executor.Invoke([&] {
+        gate.wait();
+        for (int i = 0; i < 128; ++i) {
+            executor.Invoke([&] { ++executed; });
+        }
+    });
+    auto global = executor.Invoke([&] { return executed; });
+    auto timer = async::detail::MakeFuture([&] { return executed; });
+    auto deadline = async::Clock::now() + 20ms;
+    timer->SetTimeTrigger(deadline);
+    executor.Submit(timer);
+    std::this_thread::sleep_until(deadline);
+    release.set_value();
+    producer->Get();
+    EXPECT_LE(global->Get(), 32);
+    EXPECT_LE(timer->Get(), 64);
+}
+
+TEST(Executor, ExpiredTimersWakeAnotherWorker) {
+    using namespace std::chrono_literals;
+    std::promise<void> started;
+    auto signal = started.get_future();
+    async::ThreadPool pool(2);
+    auto executor = pool.GetExecutor();
+    auto first = async::detail::MakeFuture([&] {
+        return signal.wait_for(2s) == std::future_status::ready;
+    });
+    auto second = async::detail::MakeFuture([&] { started.set_value(); });
+    auto deadline = async::Clock::now() + 30ms;
+    first->SetTimeTrigger(deadline);
+    second->SetTimeTrigger(deadline + 10ms);
+    executor.Submit(first);
+    executor.Submit(second);
+    EXPECT_TRUE(first->Get());
+    second->Get();
+}

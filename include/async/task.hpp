@@ -91,6 +91,7 @@ private:
 
     virtual void OnCanceled() noexcept {
     }
+
     void Execute();
 
     bool IsFinishedLocked() const;
@@ -98,7 +99,9 @@ private:
     bool TryStart();
 
     void FinishCancellation(TaskState expected);
+
     void Complete();
+
     void Fail(std::exception_ptr exc_ptr);
 
     bool IsReadyLocked() const;
